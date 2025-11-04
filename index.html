@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ACV live inventory interface — email alerts</title>
+<meta name="description" content="Simple browser-based inventory manager with QR labels, scanner, and consolidated email alerts.">
+<link rel="icon" href="data:,">
+<style>
+  :root{--b:#e5e7eb;--bg:#f8fafc;--fg:#0b1220;--muted:#6b7280;--ok:#15803d;--warn:#b45309;--accent:#111827}
+  @media (prefers-color-scheme: dark){
+    :root{--b:#2a2a2e;--bg:#0a0a0a;--fg:#fafafa;--muted:#9ca3af;--accent:#1f2937}
+    body{background:#0a0a0a;color:#fafafa}
+    .card{background:#0b0b0b;border-color:#2a2a2e}
+    .btn{background:#111827;color:#fff}
+    input,select,textarea{background:#0b0b0b;color:#fafafa;border-color:#2a2a2e}
+    table{color:#fafafa}
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif}
+  .container{max-width:980px;margin:0 auto;padding:16px}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .card{background:#fff;border:1px solid var(--b);border-radius:14px;padding:14px;box-shadow:0 1px 2px rgba(0,0,0,.03)}
+  .btn{padding:8px 12px;border:1px solid var(--b);border-radius:12px;background:var(--bg);cursor:pointer}
+  .btn.primary{background:var(--accent);color:#fff}
+  .btn.danger{border-color:#fecaca;color:#dc2626}
+  .btn.small{padding:6px 10px;border-radius:10px}
+  input,select,textarea{padding:8px 10px;border:1px solid var(--b);border-radius:10px}
+  table{width:100%;border-collapse:collapse}
+  th,td{text-align:left;padding:8px;border-bottom:1px solid var(--b)}
+  .muted{color:var(--muted)}
+  .status.ok{color:var(--ok)}
+  .status.warn{color:var(--warn)}
+  .right{margin-left:auto}
+  .error{display:none;margin:12px 0;padding:10px;border:1px solid #fecaca;background:#fff1f2;color:#991b1b;border-radius:8px}
+  .modal{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;align-items:center;justify-content:center;padding:16px;z-index:50}
+  .modal .box{max-width:560px;width:100%}
+  .hilite{outline:2px solid #2563eb}
+  .field{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+  label.small{font-size:12px;color:var(--muted)}
+  .qr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+  .qr-card{border:1px solid var(--b);border-radius:12px;padding:12px;background:#fff}
+  footer a{color:inherit}
+</style>
+<script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+<script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+</head>
+<body>
+<div class="container">
+  <header class="row" style="justify-content:space-between">
+    <div class="row">
+      <div style="width:36px;height:36px;display:grid;place-items:center;border-radius:10px;background:var(--accent);color:#fff">🖥️</div>
+      <h1 style="margin:0 0 0 8px;font-size:20px">ACV live inventory interface</h1>
+    </div>
+    <div class="row">
+      <button class="btn" id="printLabels">Print labels</button>
+      <button class="btn" id="scanBtn">Scan QR</button>
+      <button class="btn" id="exportBtn">Export JSON</button>
+      <label class="btn" style="cursor:pointer">Import
+        <input id="importInput" type="file" accept="application/json" style="display:none">
+      </label>
+      <button class="btn primary" id="notifyBtn" title="Email notifications settings">Email alerts</button>
+    </div>
+  </header>
+
+  <div id="err" class="error"></div>
+
+  <section class="card" style="margin-top:12px">
+    <h2 style="margin:0 0 8px 0">Add a screen</h2>
+    <div class="row">
+      <input id="sn" placeholder="Storage number (e.g., S-01)" />
+      <select id="modelSel"><option value="">— Choose model —</option></select>
+      <button class="btn" id="addModelBtn" title="Add a new model to the list">New model</button>
+      <select id="homeSel"><option value="">— Choose storage area —</option></select>
+      <button class="btn" id="addHomeBtn" title="Add a new storage area">New area</button>
+      <button class="btn primary" id="addBtn">Add</button>
+      <div class="right row">
+        <input id="q" placeholder="Search…" />
+      </div>
+    </div>
+  </section>
+
+  <section class="card" style="margin-top:12px">
+    <h2 style="margin:0 0 8px 0">Screens</h2>
+    <div style="overflow-x:auto">
+      <table id="tbl">
+        <thead>
+          <tr>
+            <th>Screen</th>
+            <th>Model</th>
+            <th>Storage area</th>
+            <th>Current location</th>
+            <th>Until</th>
+            <th>Status</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+    <p class="muted" id="emptyMsg" style="display:none">No screens yet. Add one above.</p>
+  </section>
+
+  <footer class="muted" style="margin-top:12px;font-size:12px">
+    Data is saved locally in your browser (localStorage). QR labels open this file with the screen pre‑selected. “Return” clears current location. Email alerts send one consolidated email to the addresses you set in <em>Email alerts</em>. |
+    <a href="README.html">README</a>
+  </footer>
+</div>
+
+<!-- Move modal -->
+<div class="modal" id="moveModal">
+  <div class="box card">
+    <h3 style="margin-top:0">Move screen</h3>
+    <div class="field">
+      <label class="small">Current location</label>
+      <input id="mvLoc" placeholder="Room / area name">
+    </div>
+    <div class="field">
+      <label class="small">Until</label>
+      <input id="mvUntil" type="date">
+    </div>
+    <div class="row" style="justify-content:flex-end">
+      <button class="btn" id="mvCancel">Cancel</button>
+      <button class="btn primary" id="mvSave">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- QR modal -->
+<div class="modal" id="qrModal">
+  <div class="box card">
+    <div class="row" style="justify-content:space-between">
+      <h3 style="margin:0">QR Code</h3>
+      <div class="row">
+        <button class="btn" id="copyLink">Copy link</button>
+        <button class="btn" id="qrClose">Close</button>
+      </div>
+    </div>
+    <div id="qrContent" style="margin-top:8px"></div>
+  </div>
+</div>
+
+<!-- Labels modal -->
+<div class="modal" id="labelsModal">
+  <div class="box card">
+    <div class="row" style="justify-content:space-between">
+      <h3 style="margin:0">QR Labels</h3>
+      <div class="row">
+        <button class="btn" id="labelsPrint">Print</button>
+        <button class="btn" id="labelsClose">Close</button>
+      </div>
+    </div>
+    <div id="labelsGrid" class="qr-grid" style="margin-top:8px"></div>
+  </div>
+</div>
+
+<!-- Scanner modal -->
+<div class="modal" id="scanModal">
+  <div class="box card">
+    <div class="row" style="justify-content:space-between">
+      <h3 style="margin:0">Scan QR</h3>
+      <button class="btn" id="scanClose">Close</button>
+    </div>
+    <video id="video" playsinline></video>
+    <canvas id="scanCanvas" style="display:none"></canvas>
+    <p id="scanMsg" class="muted">Point the camera at a screen label.</p>
+  </div>
+</div>
+
+<!-- Email Alerts modal -->
+<div class="modal" id="notifyModal">
+  <div class="box card">
+    <h3 style="margin-top:0">Email alerts</h3>
+    <p class="muted" style="margin-top:-6px">Sends one consolidated email to these addresses when any screens are past due.</p>
+    <div class="field">
+      <label class="small">Enable alerts</label>
+      <label><input type="checkbox" id="notifyEnabled"> Enabled</label>
+    </div>
+    <div class="field">
+      <label class="small">Recipient emails (comma-separated)</label>
+      <input id="notifyEmails" placeholder="team@yourorg.com, warehouse@yourorg.com">
+    </div>
+    <div class="field">
+      <label class="small">Webhook URL to send email</label>
+      <input id="notifyWebhook" placeholder="https://hooks.zapier.com/... or your server endpoint">
+      <span class="muted" style="font-size:12px">Use a no-code webhook (Zapier/Make) or your own endpoint that sends the email.</span>
+    </div>
+    <div class="row" style="justify-content:flex-end">
+      <button class="btn" id="notifyTest">Send test</button>
+      <button class="btn" id="notifyCancel">Cancel</button>
+      <button class="btn primary" id="notifySave">Save</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  if (!window.CSS || typeof CSS.escape !== 'function') {
+    window.CSS = window.CSS || {};
+    CSS.escape = function(value){
+      return String(value).replace(/[^a-zA-Z0-9_-]/g, function(ch){
+        return '\\' + ch.charCodeAt(0).toString(16) + ' ';
+      });
+    };
+  }
+})();
+</script>
+
+<script>
+(function(){
+  var LS_KEY = 'acv-live-inventory-online-storage-dropdown';
+  function uid(){ return 'id-' + Math.random().toString(36).slice(2, 8) + Date.now().toString(36); }
+  function today(){ return new Date().toISOString().slice(0,10); }
+  function load(){
+    try{
+      var raw = localStorage.getItem(LS_KEY); if(!raw) return {screens:[], notify:{enabled:false, emails:'', webhook:''}, notified:{}};
+      var obj = JSON.parse(raw) || {};
+      if(!Array.isArray(obj.screens)) obj.screens = [];
+      obj.notify = obj.notify || {enabled:false, emails:'', webhook:''};
+      obj.notified = obj.notified || {}; 
+      return obj;
+    }catch(e){ return {screens:[], notify:{enabled:false, emails:'', webhook:''}, notified:{}}; }
+  }
+  function save(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(state)); }catch(e){} }
+  var state = load();
+
+  var elTbody = document.getElementById('tbody');
+  var elEmpty = document.getElementById('emptyMsg');
+  var elSN    = document.getElementById('sn');
+  var elModelSel = document.getElementById('modelSel');
+  var elAddModelBtn = document.getElementById('addModelBtn');
+  var elHomeSel  = document.getElementById('homeSel');
+  var elAddHomeBtn = document.getElementById('addHomeBtn');
+  var elAdd   = document.getElementById('addBtn');
+  var elQ     = document.getElementById('q');
+  var elErr   = document.getElementById('err');
+  var elExport= document.getElementById('exportBtn');
+  var elImport= document.getElementById('importInput');
+  var elPrintLabels=document.getElementById('printLabels');
+  var scanBtn = document.getElementById('scanBtn');
+  var notifyBtn = document.getElementById('notifyBtn');
+
+  var moveModal = document.getElementById('moveModal');
+  var mvLoc = document.getElementById('mvLoc');
+  var mvUntil = document.getElementById('mvUntil');
+  var mvCancel = document.getElementById('mvCancel');
+  var mvSave = document.getElementById('mvSave');
+  var currentMoveId = null;
+
+  var qrModal = document.getElementById('qrModal');
+  var qrClose = document.getElementById('qrClose');
+  var copyLink = document.getElementById('copyLink');
+  var qrContent = document.getElementById('qrContent');
+
+  var labelsModal = document.getElementById('labelsModal');
+  var labelsClose = document.getElementById('labelsClose');
+  var labelsPrint = document.getElementById('labelsPrint');
+  var labelsGrid  = document.getElementById('labelsGrid');
+
+  var scanModal = document.getElementById('scanModal');
+  var scanClose = document.getElementById('scanClose');
+  var video     = document.getElementById('video');
+  var scanCanvas= document.getElementById('scanCanvas');
+  var scanMsg   = document.getElementById('scanMsg');
+  var scanStream= null;
+  var scanRaf   = 0;
+
+  var notifyModal = document.getElementById('notifyModal');
+  var notifyEnabled = document.getElementById('notifyEnabled');
+  var notifyEmails = document.getElementById('notifyEmails');
+  var notifyWebhook = document.getElementById('notifyWebhook');
+  var notifyCancel = document.getElementById('notifyCancel');
+  var notifySave = document.getElementById('notifySave');
+  var notifyTest = document.getElementById('notifyTest');
+
+  function baseURL(){
+    var url = window.location.origin + window.location.pathname;
+    return url.replace(/index\.html$/, '');
+  }
+  function linkFor(id){ return baseURL() + '#screen=' + encodeURIComponent(id); }
+
+  function showError(msg){ elErr.style.display='block'; elErr.textContent='Error: '+msg; }
+  function clearError(){ elErr.style.display='none'; elErr.textContent=''; }
+
+  function rebuildModelOptions(selected){
+    var set = new Set();
+    state.screens.forEach(function(s){ if(s.model) set.add(s.model); });
+    var models = Array.from(set).sort();
+    elModelSel.innerHTML = '<option value="">&mdash; Choose model &mdash;</option>' + models.map(function(m){ return '<option>' + m.replace(/</g,'&lt;') + '</option>'; }).join('');
+    if(selected && models.indexOf(selected)>=0){ elModelSel.value = selected; }
+  }
+  function rebuildHomeOptions(selected){
+    var set = new Set();
+    state.screens.forEach(function(s){ if(s.home) set.add(s.home); });
+    var homes = Array.from(set).sort();
+    elHomeSel.innerHTML = '<option value="">&mdash; Choose storage area &mdash;</option>' + homes.map(function(h){ return '<option>' + h.replace(/</g,'&lt;') + '</option>'; }).join('');
+    if(selected && homes.indexOf(selected)>=0){ elHomeSel.value = selected; }
+  }
+
+  function applyHash(){
+    var h = window.location.hash || '';
+    if(h.indexOf('#screen=')===0){
+      var id = decodeURIComponent(h.split('=')[1] || '');
+      var row = document.querySelector('[data-id="'+(window.CSS && CSS.escape? CSS.escape(id): id)+'"]');
+      if(row){ row.scrollIntoView({behavior:'smooth', block:'center'}); row.classList.add('hilite'); setTimeout(function(){ row.classList.remove('hilite'); }, 1500); }
+    }
+  }
+  window.addEventListener('hashchange', applyHash);
+  setTimeout(applyHash, 50);
+
+  elAddModelBtn.addEventListener('click', function(){
+    var name = prompt('New model name:');
+    if(name===null) return; name = name.trim(); if(!name) return;
+    var opt = document.createElement('option'); opt.textContent = name; opt.value = name; elModelSel.appendChild(opt);
+    elModelSel.value = name;
+  });
+  elAddHomeBtn.addEventListener('click', function(){
+    var name = prompt('New storage area:');
+    if(name===null) return; name = name.trim(); if(!name) return;
+    var opt = document.createElement('option'); opt.textContent = name; opt.value = name; elHomeSel.appendChild(opt);
+    elHomeSel.value = name;
+  });
+
+  elAdd.addEventListener('click', function(){
+    clearError();
+    var sn = (elSN.value||'').trim();
+    var model = (elModelSel.value||'').trim();
+    var home = (elHomeSel.value||'').trim();
+    if(!sn){ return showError('Please enter a storage number.'); }
+    if(!home){ return showError('Please choose a storage area (or add a new one).'); }
+    var screen = { id: uid(), sn: sn, model: model, home: home, loc: '', until: '' };
+    state.screens.push(screen);
+    save();
+    elSN.value='';
+    rebuildModelOptions(model);
+    rebuildHomeOptions(home);
+    render();
+  });
+
+  elQ.addEventListener('input', render);
+
+  elExport.addEventListener('click', function(){
+    var blob = new Blob([JSON.stringify(state, null, 2)], {type:'application/json'});
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'acv-live-inventory-backup.json';
+    a.click(); URL.revokeObjectURL(a.href);
+  });
+
+  elImport.addEventListener('change', function(e){
+    var f = e.target.files && e.target.files[0]; if(!f) return;
+    var r=new FileReader();
+    r.onload=function(){
+      try{
+        var obj = JSON.parse(String(r.result));
+        if(!obj || !Array.isArray(obj.screens)) throw new Error('Invalid file');
+        state = { screens: obj.screens.map(function(x){ return { id:x.id||uid(), sn:String(x.sn||''), model:String(x.model||''), home:String(x.home||''), loc:String(x.loc||''), until:String(x.until||'') }; }), notify: obj.notify||{enabled:false, emails:'', webhook:''}, notified: obj.notified||{} };
+        save(); rebuildModelOptions(); rebuildHomeOptions(); render();
+      }catch(err){ showError(err.message); }
+    };
+    r.readAsText(f);
+  });
+
+  document.getElementById('printLabels').addEventListener('click', function(){
+    buildLabels(); labelsModal.style.display='flex';
+  });
+  labelsClose.addEventListener('click', function(){ labelsModal.style.display='none'; });
+  labelsPrint.addEventListener('click', function(){ window.print(); });
+
+  function buildLabels(){
+    labelsGrid.innerHTML='';
+    if(state.screens.length===0){ labelsGrid.textContent='No screens yet.'; return; }
+    state.screens.forEach(function(s){
+      var card=document.createElement('div'); card.className='qr-card';
+      var title=document.createElement('div'); title.style.fontWeight='600'; title.textContent=s.sn;
+      var sub=document.createElement('div'); sub.className='muted'; sub.textContent=(s.model||'') + (s.model&&s.home?' — ':'') + (s.home||'');
+      var link=document.createElement('div'); link.className='muted'; link.style.fontSize='12px'; link.textContent=linkFor(s.id);
+      var holder=document.createElement('div'); holder.style.width='200px'; holder.style.height='200px';
+      new QRCode(holder, {text: linkFor(s.id), width: 200, height: 200, correctLevel: QRCode.CorrectLevel.M});
+      card.appendChild(title); if(s.model||s.home) card.appendChild(sub); card.appendChild(holder); card.appendChild(link);
+      labelsGrid.appendChild(card);
+    });
+  }
+
+  function openQR(id){
+    var s = state.screens.find(function(x){return x.id===id;}); if(!s) return;
+    var linkStr = linkFor(id);
+    qrContent.innerHTML='';
+    var title=document.createElement('div'); title.style.fontWeight='600'; title.textContent=s.sn + (s.model?' — '+s.model:'');
+    var holder=document.createElement('div'); new QRCode(holder, {text: linkStr, width: 220, height: 220, correctLevel: QRCode.CorrectLevel.M});
+    var link=document.createElement('div'); link.className='muted'; link.style.fontSize='12px'; link.textContent=linkStr;
+    qrContent.appendChild(title); qrContent.appendChild(holder); qrContent.appendChild(link);
+    copyLink.onclick = function(){ navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(linkStr) : alert('Link: '+linkStr); };
+    qrModal.style.display='flex';
+  }
+  qrClose.addEventListener('click', function(){ qrModal.style.display='none'; });
+  document.addEventListener('keydown', function(e){ if(e.key==='Escape') qrModal.style.display='none'; });
+  qrModal.addEventListener('click', function(e){ if(e.target===qrModal) qrModal.style.display='none'; });
+
+  scanBtn.addEventListener('click', startScan);
+  scanClose.addEventListener('click', stopScan);
+  function startScan(){
+    scanMsg.textContent='Starting camera...';
+    scanModal.style.display='flex';
+    if(navigator.mediaDevices && navigator.mediaDevices.getUserMedia){
+      navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}}).then(function(stream){
+        scanStream = stream; video.srcObject = stream; video.play();
+        scanMsg.textContent='Point the camera at a screen label.';
+        tick();
+      }).catch(function(err){ scanMsg.textContent='Camera error: '+err.message; });
+    } else { scanMsg.textContent='Camera not supported in this browser.'; }
+  }
+  function stopScan(){
+    scanModal.style.display='none';
+    if(scanRaf) cancelAnimationFrame(scanRaf);
+    if(scanStream){ scanStream.getTracks().forEach(function(t){ t.stop(); }); scanStream=null; }
+  }
+  function tick(){
+    if(video.readyState === 4){
+      var w = video.videoWidth, h = video.videoHeight;
+      scanCanvas.width = w; scanCanvas.height = h;
+      var ctx = scanCanvas.getContext('2d');
+      ctx.drawImage(video, 0, 0, w, h);
+      try{
+        var img = ctx.getImageData(0,0,w,h);
+        var code = jsQR(img.data, w, h);
+        if(code && code.data){
+          handleScanPayload(code.data);
+          stopScan();
+          return;
+        }
+      }catch(e){}
+    }
+    scanRaf = requestAnimationFrame(tick);
+  }
+  function handleScanPayload(text){
+    var id = null;
+    if(text.indexOf('#screen=')>=0){
+      id = decodeURIComponent(text.split('#screen=')[1].split('&')[0]);
+      location.hash = '#screen='+encodeURIComponent(id);
+      applyHash();
+    } else if(text.indexOf('id-')===0){
+      id = text;
+      location.hash = '#screen='+encodeURIComponent(id);
+      applyHash();
+    } else {
+      alert('QR recognized, but not for this app: '+text);
+      return;
+    }
+  }
+
+  function render(){
+    rebuildModelOptions();
+    rebuildHomeOptions();
+    var q = (elQ.value || '').toLowerCase();
+    elTbody.innerHTML='';
+    var rows = state.screens.filter(function(s){
+      return !q || s.sn.toLowerCase().includes(q) || (s.model||'').toLowerCase().includes(q) || s.home.toLowerCase().includes(q) || (s.loc||'').toLowerCase().includes(q);
+    });
+    elEmpty.style.display = rows.length ? 'none' : 'block';
+    rows.forEach(function(s){
+      var tr = document.createElement('tr'); tr.dataset.id = s.id;
+      addCell(tr, s.sn);
+      addCell(tr, s.model || '—');
+      addCell(tr, s.home);
+      addCell(tr, s.loc || '—');
+      addCell(tr, s.until || '—');
+      var statusCell = document.createElement('td');
+      var status='At storage', cls='status ok';
+      if(s.loc){ if(s.until && s.until < today()){ status='Past due'; cls='status warn'; } else { status='Out on location'; cls='status warn'; } }
+      var span=document.createElement('span'); span.className=cls; span.textContent=status; statusCell.appendChild(span);
+      tr.appendChild(statusCell);
+      var actions=document.createElement('td');
+      actions.appendChild(btn('Move…', function(){ openMove(s.id); }));
+      actions.appendChild(space());
+      actions.appendChild(btn('Return', function(){ returnScreen(s.id); }));
+      actions.appendChild(space());
+      actions.appendChild(btn('Edit', function(){ editScreen(s.id); }));
+      actions.appendChild(space());
+      actions.appendChild(btn('QR', function(){ openQR(s.id); }));
+      actions.appendChild(space());
+      actions.appendChild(btnDanger('Delete', function(){ deleteScreen(s.id); }));
+      tr.appendChild(actions);
+      elTbody.appendChild(tr);
+    });
+  }
+
+  function openMove(id){
+    currentMoveId = id;
+    var s = state.screens.find(function(x){return x.id===id;});
+    mvLoc.value = s && s.loc ? s.loc : '';
+    mvUntil.value = s && s.until ? s.until : '';
+    moveModal.style.display='flex';
+  }
+  mvCancel.addEventListener('click', function(){ moveModal.style.display='none'; currentMoveId=null; });
+  mvSave.addEventListener('click', function(){
+    if(!currentMoveId) return;
+    var s = state.screens.find(function(x){return x.id===currentMoveId;});
+    var loc = (mvLoc.value||'').trim();
+    var until = (mvUntil.value||'').trim();
+    if(!loc){ showError('Please enter a location name.'); return; }
+    s.loc = loc; s.until = until;
+    save(); moveModal.style.display='none'; currentMoveId=null; render();
+    checkDueAndMaybeEmail();
+  });
+
+  function returnScreen(id){ var s = state.screens.find(function(x){return x.id===id;}); if(!s) return; s.loc=''; s.until=''; save(); render(); }
+  function editScreen(id){
+    var s = state.screens.find(function(x){return x.id===id;}); if(!s) return;
+    var newsn=prompt('Edit storage number:', s.sn); if(newsn===null) return; newsn=newsn.trim(); if(!newsn){ showError('Storage number required.'); return; }
+    var newhome=prompt('Edit storage area (home):', s.home); if(newhome===null) return; newhome=newhome.trim(); if(!newhome){ showError('Storage area required.'); return; }
+    s.sn=newsn; s.home=newhome; save(); rebuildHomeOptions(newhome); render();
+  }
+  function deleteScreen(id){ if(!confirm('Delete this screen?')) return; state.screens = state.screens.filter(function(x){return x.id!==id;}); save(); render(); }
+
+  function addCell(tr, txt){ var td=document.createElement('td'); td.textContent=txt; tr.appendChild(td); }
+  function space(){ var s=document.createElement('span'); s.style.marginRight='6px'; return s; }
+  function btn(t,fn){ var b=document.createElement('button'); b.className='btn small'; b.textContent=t; b.onclick=fn; return b; }
+  function btnDanger(t,fn){ var b=btn(t,fn); b.className+=' danger'; return b; }
+
+  notifyBtn.addEventListener('click', function(){
+    notifyEnabled.checked = !!state.notify.enabled;
+    notifyEmails.value = state.notify.emails || '';
+    notifyWebhook.value = state.notify.webhook || '';
+    notifyModal.style.display='flex';
+  });
+  notifyCancel.addEventListener('click', function(){ notifyModal.style.display='none'; });
+  notifySave.addEventListener('click', function(){
+    state.notify.enabled = !!notifyEnabled.checked;
+    state.notify.emails = (notifyEmails.value||'').trim();
+    state.notify.webhook = (notifyWebhook.value||'').trim();
+    save(); notifyModal.style.display='none';
+    checkDueAndMaybeEmail();
+  });
+  notifyTest.addEventListener('click', function(){
+    var emails = (notifyEmails.value||'').split(',').map(function(e){return e.trim();}).filter(Boolean);
+    if(!emails.length){ return alert('Add at least one recipient email first.'); }
+    if(!(notifyWebhook.value||'').trim()){ return alert('Add a webhook URL first.'); }
+    var payload = buildEmailPayload([], emails, true);
+    postToWebhook(notifyWebhook.value.trim(), payload).then(function(){ alert('Test sent (check your flow).'); }).catch(function(err){ alert('Test failed: '+err.message); });
+  });
+
+  function getPastDue(){
+    var t = today();
+    return state.screens
+      .filter(function(s){ return s.loc && s.until && s.until < t; })
+      .filter(function(s){ var key = s.id+':'+s.until; return !state.notified[key]; });
+  }
+
+  function buildEmailPayload(items, emails, isTest){
+    var now = new Date();
+    var subject = isTest ? '[TEST] ACV: Email alerts are connected' : 'ACV: Past-due screen returns ('+items.length+')';
+    var lines = [];
+    if(isTest){ lines.push('This is a test to confirm your webhook/email setup works.'); }
+    if(items.length){
+      lines.push('The following screens are past their return date:');
+      lines.push('');
+      items.forEach(function(s){
+        lines.push('- '+s.sn + (s.model? ' ('+s.model+')':'') + ' — home: '+s.home + ' — out at: '+(s.loc||'—') + ' — due: '+(s.until||'—') + ' — link: '+linkFor(s.id));
+      });
+    } else if(!isTest) {
+      lines.push('No past-due screens at the moment.');
+    }
+    var text = lines.join('
+');
+    var html = '<p style="font-family:system-ui,Segoe UI,Roboto,Arial">'+
+               (isTest? '<strong>This is a test.</strong>':'')+
+               (items.length? '<div>The following screens are past their return date:</div>':'<div>No past‑due screens.</div>')+
+               '<ul>'+ items.map(function(s){
+                 return '<li><strong>'+escapeHTML(s.sn)+'</strong>'+ (s.model? ' ('+escapeHTML(s.model)+')':'' )+ ' — home: '+escapeHTML(s.home)+' — out at: '+escapeHTML(s.loc||'—')+' — due: '+escapeHTML(s.until||'—')+' — <a href="'+linkFor(s.id)+'">open</a></li>';
+               }).join('') +'</ul>'+
+               '<div style="font-size:12px;color:#6b7280">Sent '+now.toLocaleString()+'</div>'+
+               '</p>';
+    return { to: emails, subject: subject, text: text, html: html, count: items.length };
+  }
+
+  function escapeHTML(s){ return String(s).replace(/[&<>"]/g, function(c){ return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]); }); }
+
+  function postToWebhook(url, payload){
+    return fetch(url, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) })
+      .then(function(res){ if(!res.ok){ return res.text().then(function(t){ throw new Error('HTTP '+res.status+': '+t); }); } return res.text().catch(function(){ return ''; }); });
+  }
+
+  function checkDueAndMaybeEmail(){
+    if(!state.notify || !state.notify.enabled) return;
+    if(!state.notify.webhook || !state.notify.emails){ return; }
+    var due = getPastDue();
+    if(!due.length) return;
+    var emails = state.notify.emails.split(',').map(function(e){return e.trim();}).filter(Boolean);
+    if(!emails.length) return;
+    var payload = buildEmailPayload(due, emails, false);
+    postToWebhook(state.notify.webhook, payload)
+      .then(function(){
+        due.forEach(function(s){ state.notified[s.id+':'+s.until] = Date.now(); });
+        save();
+      })
+      .catch(function(err){ console.warn('Email webhook failed:', err); });
+  }
+
+  document.addEventListener('keydown', function(e){ if(e.key==='Escape'){ notifyModal.style.display='none'; moveModal.style.display='none'; qrModal.style.display='none'; labelsModal.style.display='none'; scanModal.style.display='none'; }});
+  notifyModal.addEventListener('click', function(e){ if(e.target===notifyModal) notifyModal.style.display='none'; });
+
+  setInterval(checkDueAndMaybeEmail, 60*60*1000);
+  document.addEventListener('visibilitychange', function(){ if(!document.hidden) setTimeout(checkDueAndMaybeEmail, 500); });
+
+  rebuildModelOptions();
+  rebuildHomeOptions();
+  render();
+  setTimeout(checkDueAndMaybeEmail, 800);
+})();
+</script>
+</body>
+</html>
